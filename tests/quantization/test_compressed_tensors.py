@@ -1509,3 +1509,38 @@ def test_mxfp4_moe_with_mxfp4_inputs_keeps_w4a4_method(
     )
 
     assert isinstance(layer.quant_method, CompressedTensorsW4A4Mxfp4MoEMethod)
+
+
+def test_wna8o8_act_scale_address_survives_reload():
+    """reload_weights() must update the static activation scales without moving
+    them: captured CUDA graphs keep reading the first address (#74630)."""
+    scheme = CompressedTensorsWNA8O8Int(
+        num_bits=8, strategy="channel", has_input_act=True, has_output_act=True
+    )
+    layer = torch.nn.Module()
+
+    def load(input_scale: float, output_scale: float) -> None:
+        # Fresh tensors each time, as layerwise reload materializes new storage.
+        for name, value in (
+            ("input_scale", input_scale),
+            ("output_scale", output_scale),
+        ):
+            layer.register_parameter(
+                name, torch.nn.Parameter(torch.tensor([value]), requires_grad=False)
+            )
+        scheme._input_scale = scheme._take_act_scale(layer, "input_scale")
+        scheme._output_scale = scheme._take_act_scale(layer, "output_scale")
+
+    load(0.5, 0.25)
+    input_ptr = scheme._input_scale.data_ptr()
+    output_ptr = scheme._output_scale.data_ptr()
+
+    load(8.0, 4.0)
+    assert scheme._input_scale.data_ptr() == input_ptr
+    assert scheme._output_scale.data_ptr() == output_ptr
+    assert scheme._input_scale.item() == 8.0
+    assert scheme._output_scale.item() == 4.0
+
+    # Uncalibrated (zero) scales are still dropped.
+    load(1.0, 0.0)
+    assert scheme._output_scale is None

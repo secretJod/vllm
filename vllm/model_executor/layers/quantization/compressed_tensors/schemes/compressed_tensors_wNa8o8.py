@@ -228,13 +228,15 @@ class CompressedTensorsWNA8O8Int(CompressedTensorsScheme):
             ),
         )
 
-    @staticmethod
-    def _take_act_scale(layer, name: str) -> torch.Tensor | None:
+    def _take_act_scale(self, layer, name: str) -> torch.Tensor | None:
         param = getattr(layer, name, None)
-        if param is None:
+        if param is None or float(param.data.reshape(-1)[0]) == 0.0:
             return None
-        scale = param.data.clone()
-        return None if float(scale.reshape(-1)[0]) == 0.0 else scale
+        # On reload, refill the tensor captured CUDA graphs already read.
+        prev = getattr(self, f"_{name}")
+        if prev is not None and prev.shape == param.shape:
+            return prev.copy_(param.data)
+        return param.data.clone()
 
     def apply_weights(
         self, layer: torch.nn.Module, x: torch.Tensor, bias: torch.Tensor | None
